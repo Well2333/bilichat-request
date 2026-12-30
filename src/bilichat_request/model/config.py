@@ -1,7 +1,7 @@
 from os import getenv
 from typing import Literal
 
-from pydantic import BaseModel, field_validator
+from pydantic import AliasChoices, BaseModel, Field, field_validator
 
 
 class CookieCloud(BaseModel):
@@ -23,7 +23,7 @@ class Config(BaseModel):
     """info 日志文件保留天数, 0 为禁用"""
     log_request_retention: int = 0
     """request 日志文件保留天数, 0 为禁用(用于记录收到和发出的请求, 非`开发者`或`BUG反馈`无需开启)"""
-    log_compression_format: None | Literal["gz", "bz2", "xz", "lzma", "tar", "tar.gz", "tar.bz2", "tar.xz", "zip"] = (
+    log_compression_format: Literal["gz", "bz2", "xz", "lzma", "tar", "tar.gz", "tar.bz2", "tar.xz", "zip"] | None = (
         "tar.xz"
     )
     """日志文件压缩格式, 设置为 None 即不压缩"""
@@ -43,6 +43,8 @@ class Config(BaseModel):
     """请求超时时间"""
     dynamic_cache_ttl: int = 120
     """动态获取(高风控接口)缓存时间, 0 为禁用缓存"""
+    dynamic_font: str = Field(default="", validation_alias=AliasChoices("dynamic_font", "bilichat_dynamic_font"))
+    """动态截图使用的本地字体文件名, 为空时保留网页字体"""
     pc_user_agent: str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:135.0) Gecko/20100101 Firefox/135.0"
     """PC 端 User-Agent"""
     mobile_user_agent: str = "Mozilla/5.0 (Android 15; Mobile; rv:135.0) Gecko/135.0 Firefox/135.0"

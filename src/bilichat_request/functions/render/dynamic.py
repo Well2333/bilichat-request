@@ -1,16 +1,17 @@
-import asyncio
 import contextlib
-import re
 
 import httpx
 from loguru import logger
 from playwright.async_api import Page, Response, TimeoutError  # noqa: A004
 from sentry_sdk import capture_exception
 
-from bilichat_request.adapters.browser import get_new_page, network_requestfailed, pw_font_injecter
+from bilichat_request.adapters.browser import get_new_page, network_requestfailed
+from bilichat_request.adapters.browser.font import font_path
 from bilichat_request.compat import scheduler
 from bilichat_request.config import config
 from bilichat_request.exceptions import AbortError, CaptchaAbortError, NotFindAbortError
+
+from .dynamic_font import apply_dynamic_font
 
 try:
     mobile_style_js = httpx.get(
@@ -79,18 +80,14 @@ async def get_mobile_screenshot(page: Page, dynid: str):
     await page.wait_for_load_state("networkidle")
     await page.wait_for_load_state("domcontentloaded")
 
-    logger.debug("等待字体加载...")
-
     await page.wait_for_timeout(200)
-
-    # 判断字体是否加载完成
-    need_wait = ["imageComplete", "fontsLoaded"]
-    await asyncio.gather(*[page.wait_for_function(f"{i}()") for i in need_wait])
-
-    logger.debug("字体加载完成, 准备选取元素")
+    await page.wait_for_function("imageComplete()")
+    with contextlib.suppress(TimeoutError):
+        await page.wait_for_function("fontsLoaded()", timeout=2000)
 
     card = await page.query_selector(".opus-modules" if "opus" in page.url else ".dyn-card")
     assert card
+    await apply_dynamic_font(page, card, font_path, config.dynamic_font)
     clip = await card.bounding_box()
     assert clip
     return page, clip
@@ -106,6 +103,7 @@ async def get_pc_screenshot(page: Page, dynid: str):
         raise NotFindAbortError(f"动态 {dynid} 不存在")
     card = await page.query_selector(".bili-dyn-item__main")
     assert card
+    await apply_dynamic_font(page, card, font_path, config.dynamic_font)
     clip = await card.bounding_box()
     assert clip
     clip["y"] -= 10
@@ -123,8 +121,6 @@ async def screenshot(
     logger.info(f"正在截图动态: {dynid}")
     try:
         async with get_new_page(mobile_style=(mobile_style)) as page:
-            await page.route(re.compile("^https://fonts.bbot/(.+)$"), pw_font_injecter)
-
             # page.on("requestfinished", network_request)
             page.on("requestfailed", network_requestfailed)
             if mobile_style:
@@ -163,6 +159,6 @@ async def screenshot(
             logger.opt(exception=e).debug(f"动态 {dynid} 截图失败")
             capture_exception()
             if retry:
-                logger.error(f"动态 {dynid} 截图失败, 重试<{retry-1}/{config.retry}>:{e}")
+                logger.error(f"动态 {dynid} 截图失败, 重试<{retry - 1}/{config.retry}>:{e}")
                 return await screenshot(dynid, mobile_style=mobile_style, quality=quality, retry=retry - 1)
             raise AbortError(f"{dynid} 动态截图失败 {type(e)}:{e}") from e
