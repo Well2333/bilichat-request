@@ -1,17 +1,17 @@
 import contextlib
+from time import monotonic
 
 import httpx
 from loguru import logger
 from playwright.async_api import Page, Response, TimeoutError  # noqa: A004
 from sentry_sdk import capture_exception
 
+from bilichat_request import config as settings
 from bilichat_request.adapters.browser import get_new_page, network_requestfailed
-from bilichat_request.adapters.browser.font import font_path
 from bilichat_request.compat import scheduler
-from bilichat_request.config import config
 from bilichat_request.exceptions import AbortError, CaptchaAbortError, NotFindAbortError
 
-from .dynamic_font import apply_dynamic_font
+from .dynamic_font import prepare_card, register_page_fonts
 
 try:
     mobile_style_js = httpx.get(
@@ -36,7 +36,7 @@ async def update_mobile_style_js():
     ).text
 
 
-async def get_mobile_screenshot(page: Page, dynid: str):
+async def get_mobile_screenshot(page: Page, dynid: str, deadline: float):
     captcha = False
 
     async def detect_captcha(response: Response) -> None:
@@ -82,18 +82,16 @@ async def get_mobile_screenshot(page: Page, dynid: str):
 
     await page.wait_for_timeout(200)
     await page.wait_for_function("imageComplete()")
-    with contextlib.suppress(TimeoutError):
-        await page.wait_for_function("fontsLoaded()", timeout=2000)
 
     card = await page.query_selector(".opus-modules" if "opus" in page.url else ".dyn-card")
     assert card
-    await apply_dynamic_font(page, card, font_path, config.dynamic_font)
+    await prepare_card(page, card, deadline)
     clip = await card.bounding_box()
     assert clip
     return page, clip
 
 
-async def get_pc_screenshot(page: Page, dynid: str):
+async def get_pc_screenshot(page: Page, dynid: str, deadline: float):
     """电脑端动态截图"""
     url = f"https://t.bilibili.com/{dynid}"
     await page.set_viewport_size({"width": 2560, "height": 1440})
@@ -103,7 +101,7 @@ async def get_pc_screenshot(page: Page, dynid: str):
         raise NotFindAbortError(f"动态 {dynid} 不存在")
     card = await page.query_selector(".bili-dyn-item__main")
     assert card
-    await apply_dynamic_font(page, card, font_path, config.dynamic_font)
+    await prepare_card(page, card, deadline)
     clip = await card.bounding_box()
     assert clip
     clip["y"] -= 10
@@ -113,20 +111,26 @@ async def get_pc_screenshot(page: Page, dynid: str):
 
 async def screenshot(
     dynid: str,
-    retry: int = config.retry,
+    retry: int | None = None,
     quality: int = 75,
     *,
     mobile_style: bool = True,
+    deadline: float | None = None,
 ) -> bytes:
+    config = settings.config
+    if retry is None:
+        retry = config.retry
+    if deadline is None:
+        deadline = monotonic() + config.timeout
     logger.info(f"正在截图动态: {dynid}")
     try:
         async with get_new_page(mobile_style=(mobile_style)) as page:
-            # page.on("requestfinished", network_request)
+            await register_page_fonts(page)
             page.on("requestfailed", network_requestfailed)
             if mobile_style:
-                page, clip = await get_mobile_screenshot(page, dynid)  # noqa: PLW2901
+                page, clip = await get_mobile_screenshot(page, dynid, deadline)  # noqa: PLW2901
             else:
-                page, clip = await get_pc_screenshot(page, dynid)  # noqa: PLW2901
+                page, clip = await get_pc_screenshot(page, dynid, deadline)  # noqa: PLW2901
             clip["height"] = min(clip["height"], 32766)  # 限制高度
 
             logger.debug("开始截图")
@@ -143,12 +147,14 @@ async def screenshot(
     except CaptchaAbortError:
         if retry:
             logger.error(f"动态 {dynid} 截图出现验证码, 重试...")
-            return await screenshot(dynid, retry=retry - 1)
+            return await screenshot(dynid, retry=retry - 1, deadline=deadline)
         raise
     except TimeoutError as e:
         if retry:
             logger.error(f"动态 {dynid} 截图超时, 重试...")
-            return await screenshot(dynid, mobile_style=mobile_style, quality=quality, retry=retry - 1)
+            return await screenshot(
+                dynid, mobile_style=mobile_style, quality=quality, retry=retry - 1, deadline=deadline
+            )
         raise AbortError(f"{dynid} 动态截图超时") from e
     except NotFindAbortError as e:
         raise NotFindAbortError(f"动态 {dynid} 不存在") from e
@@ -160,5 +166,7 @@ async def screenshot(
             capture_exception()
             if retry:
                 logger.error(f"动态 {dynid} 截图失败, 重试<{retry - 1}/{config.retry}>:{e}")
-                return await screenshot(dynid, mobile_style=mobile_style, quality=quality, retry=retry - 1)
+                return await screenshot(
+                    dynid, mobile_style=mobile_style, quality=quality, retry=retry - 1, deadline=deadline
+                )
             raise AbortError(f"{dynid} 动态截图失败 {type(e)}:{e}") from e

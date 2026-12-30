@@ -86,7 +86,7 @@ log_level: "INFO"
 dynamic_font: "我的字体.ttf"
 ```
 
-只填文件名，支持 TTF、OTF、WOFF 和 WOFF2，不接受路径或网址。留空、文件不可用或加载超过 15 秒时保留网页字体。
+只填文件名，支持 TTF、OTF、WOFF 和 WOFF2，不接受路径或网址。留空或文件不可用时保留网页字体。加载本地字体最多等待 15 秒，并为布局和截图预留 2 秒。剩余时间不足时直接使用网页字体。
 服务端也识别 `bilichat_dynamic_font` 这个配置名。作为库使用时，调用方需将字体文件名传给 `Config`。
 
 更多配置选项请参考 [配置文档](src/bilichat_request/model/config.py)。

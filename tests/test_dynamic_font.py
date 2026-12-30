@@ -4,11 +4,14 @@ import asyncio
 import shutil
 import tempfile
 import unittest
+from base64 import b64encode
 from pathlib import Path
-from unittest.mock import patch
+from time import monotonic
+from unittest.mock import AsyncMock, Mock, patch
 
 from playwright.async_api import async_playwright
 
+from bilichat_request import config as settings
 from bilichat_request.functions.render import dynamic_font
 from bilichat_request.model.config import Config
 
@@ -39,6 +42,26 @@ class DynamicFontConfigTests(unittest.TestCase):
             assert dynamic_font._local_font(directory, "link.ttf") is None
 
 
+class FontRouteTests(unittest.IsolatedAsyncioTestCase):
+    async def test_only_main_frame_font_requests_are_served(self):
+        for resource, origin, parent in (
+            ("fetch", "https://example.org", None),
+            ("xhr", "https://example.org", None),
+            ("font", "https://other.example.org", None),
+            ("font", "https://example.org", Mock()),
+        ):
+            with self.subTest(resource=resource, origin=origin, parent=parent):
+                route = Mock(abort=AsyncMock(), fulfill=AsyncMock())
+                route.request.method = "GET"
+                route.request.resource_type = resource
+                route.request.headers = {"origin": origin}
+                route.request.frame.url = "https://example.org/card"
+                route.request.frame.parent_frame = parent
+                await dynamic_font._serve_font(route, Path("example.ttf"))
+                route.abort.assert_awaited_once()
+                route.fulfill.assert_not_awaited()
+
+
 class DynamicFontBrowserTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -67,9 +90,73 @@ class DynamicFontBrowserTests(unittest.IsolatedAsyncioTestCase):
         await dynamic_font.apply_dynamic_font(self.page, self.card, self.directory, name)
         after = await self.text.bounding_box()
         assert before["width"] != after["width"]
-        assert await self.page.evaluate('document.fonts.check("30px BiliChatDynamic")')
+        assert await self.page.evaluate("""() => [...document.fonts].some(
+            f => f.family === "BiliChatDynamic" && f.status === "loaded")""")
+        assert "BiliChatDynamic" in await self.text.evaluate("el => getComputedStyle(el).fontFamily")
+        # 用同一文件独立渲染参照，不把任意宽度变化当成成功。
+        actual, expected = await self.text.evaluate(
+            """async (el, data) => {
+            const ref = new FontFace("Reference", Uint8Array.from(atob(data), c => c.charCodeAt(0)));
+            document.fonts.add(await ref.load());
+            const width = () => el.getBoundingClientRect().width;
+            const actual = width();
+            const previous = el.style.fontFamily;
+            try {
+                el.style.fontFamily = "Reference";
+                el.getBoundingClientRect();
+                await document.fonts.ready;
+                return [actual, width()];
+            } finally {
+                el.style.fontFamily = previous;
+            }
+        }""",
+            b64encode(font.read_bytes()).decode(),
+        )
+        self.assertEqual(actual, expected)
         assert "BiliChatDynamic" not in await self.page.locator("p").evaluate("el => getComputedStyle(el).fontFamily")
         assert await self.page.screenshot()
+
+    async def test_new_config_and_legacy_font(self):
+        font = Path("/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf")
+        if not font.is_file():
+            self.skipTest("需要本地 DejaVu Sans Mono 字体")
+        directory = self.directory / "font"
+        directory.mkdir()
+        shutil.copyfile(font, directory / "example.ttf")
+        self.addCleanup(settings.set_config, settings.config)
+        settings.set_config(Config(data_path=str(self.directory), dynamic_font="example.ttf"))
+        await dynamic_font.register_page_fonts(self.page)
+        await self.page.evaluate("""async () => {
+            const face = new FontFace("Legacy", 'url("https://fonts.bbot/?name=example.ttf")');
+            document.fonts.add(await face.load());
+        }""")
+        await dynamic_font.prepare_card(self.page, self.card, monotonic() + 10)
+        assert await self.page.evaluate("[...document.fonts].map(f => f.family).sort()") == [
+            "BiliChatDynamic",
+            "Legacy",
+        ]
+
+    async def test_card_waits_for_layout(self):
+        await self.page.evaluate("""() => {
+            Object.defineProperty(document.fonts, 'ready', {value: new Promise(resolve => {
+                window.finishLayout = () => { document.querySelector("div").style.height = "150px"; resolve(); };
+            })});
+        }""")
+        task = asyncio.create_task(dynamic_font.prepare_card(self.page, self.card, monotonic() + 5))
+        await asyncio.sleep(0.1)
+        assert not task.done()
+        await self.page.evaluate("finishLayout()")
+        await asyncio.wait_for(task, 2)
+        assert (await self.card.bounding_box())["height"] == 150
+
+    async def test_short_budget_preserves_capture_time(self):
+        self.addCleanup(settings.set_config, settings.config)
+        settings.set_config(Config(dynamic_font="example.ttf"))
+        with patch.object(dynamic_font, "apply_dynamic_font") as apply:
+            await dynamic_font.prepare_card(self.page, self.card, monotonic() + 1)
+            apply.assert_not_awaited()
+            await dynamic_font.prepare_card(self.page, self.card, monotonic() + 3)
+            assert 0 < apply.await_args.args[-1] <= 1000
 
     async def test_unavailable_font_keeps_page_font(self):
         (self.directory / "bad.ttf").write_bytes(b"broken")
