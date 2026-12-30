@@ -77,6 +77,18 @@ cookie_clouds:
 log_level: "INFO"
 ```
 
+### 动态截图字体（可选）
+
+将字体放进 `data_path` 下的 `font` 目录（默认为 `data/font/`）。例如文件为
+`data/font/我的字体.ttf`，在服务端的 `config.yaml` 中添加以下配置，重启后对移动端和电脑端动态截图生效。
+
+```yaml
+dynamic_font: "我的字体.ttf"
+```
+
+只填文件名，支持 TTF、OTF、WOFF 和 WOFF2，不接受路径或网址。留空或文件不可用时保留网页字体。加载本地字体最多等待 15 秒，并为布局和截图预留 2 秒。剩余时间不足时直接使用网页字体。
+服务端也识别 `bilichat_dynamic_font` 这个配置名。作为库使用时，调用方需将字体文件名传给 `Config`。
+
 更多配置选项请参考 [配置文档](src/bilichat_request/model/config.py)。
 
 ## 📖 API 使用示例

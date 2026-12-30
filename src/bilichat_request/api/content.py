@@ -6,6 +6,7 @@ from typing import Literal
 from fastapi import APIRouter
 from pydantic import BaseModel
 
+from bilichat_request import config as settings
 from bilichat_request.account import get_web_account
 from bilichat_request.config import config
 from bilichat_request.exceptions import NotFindAbortError
@@ -45,7 +46,7 @@ class Content(BaseModel):
         async with get_web_account() as account:
             b23 = await account.web_requester.get_b23_url(f"https://t.bilibili.com/{dynamic_id}")
         img = await asyncio.wait_for(
-            dynamic.screenshot(dynamic_id, mobile_style=mobile_style, quality=quality), timeout=config.timeout
+            dynamic.screenshot(dynamic_id, mobile_style=mobile_style, quality=quality), timeout=settings.config.timeout
         )
         return cls(type="dynamic", id=dynamic_id, b23=b23, img=b64encode(img).decode())
 
